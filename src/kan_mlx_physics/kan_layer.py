@@ -196,6 +196,16 @@ class KANLayer(nn.Module):
             shape=(in_dim, out_dim, num_coef),
         )
 
+        # Optional coefficient reparametrization. When set to a callable, the forward pass uses
+        # coef_reparam(self.coef) in place of self.coef for the basis contraction, while self.coef
+        # remains the trainable leaf. This lets the trainable coefficients live in an unconstrained
+        # space (theta) and be mapped onto a constrained one (e.g. a probability simplex via
+        # softmax, nonnegativity, or a normalization) BY CONSTRUCTION, so solvers that need
+        # constrained coefficients (convex combinations, mixtures) need no penalty terms. It is not
+        # a registered sub-module, so it does not add parameters and is ignored by save/load of the
+        # leaf itself. Default None preserves the standard coef contraction exactly.
+        self.coef_reparam = None
+
         # Scale factors for spline and base functions
         self.scale_sp = mx.ones((in_dim, out_dim))
         self.scale_base = mx.ones((in_dim, out_dim))
@@ -483,7 +493,8 @@ class KANLayer(nn.Module):
             # Legacy B-spline code path for backwards compatibility
             # coef2curve handles the basis evaluation and contraction internally
             # Output shape: (batch, in_dim, out_dim)
-            spline = coef2curve(x, self._grid, self.coef, self.k)
+            eff_coef = self.coef if self.coef_reparam is None else self.coef_reparam(self.coef)
+            spline = coef2curve(x, self._grid, eff_coef, self.k)
         else:
             # New pluggable basis system
             # Build params dict from class attributes (stored separately for MLX compatibility)
@@ -507,8 +518,9 @@ class KANLayer(nn.Module):
             # Contract basis features with coefficients via einsum-like operation:
             # spline[b, i, j] = Σ_m phis[b, i, m] * coef[i, j, m]
             # We broadcast: phis (B, I, 1, M) * coef (1, I, O, M) -> sum over M
+            eff_coef = self.coef if self.coef_reparam is None else self.coef_reparam(self.coef)
             phis_exp = mx.expand_dims(phis, axis=2)        # (B, I, 1, M)
-            coef_exp = mx.expand_dims(self.coef, axis=0)   # (1, I, O, M)
+            coef_exp = mx.expand_dims(eff_coef, axis=0)    # (1, I, O, M)
             spline = mx.sum(phis_exp * coef_exp, axis=-1)  # (B, I, O)
 
         # Combine base activation and spline with learned scales

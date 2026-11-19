@@ -340,3 +340,66 @@ class TestEdgeAffinePinningAndMultiKeyFreeze:
         A = float(np.array(model.layers[0].scale_sp).reshape(-1)[0])
         # shape unmoved up to the learnable amplitude A = scale_sp
         assert np.max(np.abs(out - A * Wn)) < 1e-4
+
+
+class TestCoefReparam:
+    """coef_reparam maps the trainable coef leaf through a constraint before the forward
+    contraction, so a solver gets constrained coefficients (e.g. a probability-simplex
+    convex mixture of edge features) by construction instead of via penalty terms.
+
+    This is what the direct phase-space variational Wigner recovery needs: the readout must
+    be a convex mixture sum_m c_m W_m with c_m >= 0, sum c_m = 1 (a density-matrix mixture of
+    valid-Wigner ladder states), achieved by coef_reparam: theta -> softmax(theta) * sign_m.
+    """
+
+    def _base(self, M=6):
+        return {
+            "width": [1, 1], "basis": "laguerre", "basis_M": M, "grid": 28, "k": 3,
+            "basis_kwargs": {"alpha": 0.0, "weighted": True,
+                             "nonnegative_input": True, "fixed_scale": 2.0},
+            "base_fun": (lambda x: mx.zeros_like(x)), "noise_scale": 0.0,
+            "grid_range": (0.0, 22.0), "seed": 5, "init_edge_affine": "identity",
+        }
+
+    def _simplex(self, M=6, kmin=0):
+        sign = mx.array([(-1.0) ** m / 3.141592653589793 for m in range(M)]).reshape(1, 1, M)
+        mask = mx.array([0.0 if m >= kmin else -1e9 for m in range(M)]).reshape(1, 1, M)
+        return lambda theta: mx.softmax(theta + mask, axis=-1) * sign
+
+    def test_reparam_installed_on_layer0(self):
+        from kan_mlx_physics.pde.dsl import _create_model
+        cfg = {**self._base(), "coef_reparam": self._simplex()}
+        model = _create_model(cfg, _make_domain(), _make_analysis())
+        assert model.layers[0].coef_reparam is not None
+
+    def test_default_none_leaves_contraction_unchanged(self):
+        """Without coef_reparam the coef leaf is used raw (default path untouched)."""
+        from kan_mlx_physics.pde.dsl import _create_model
+        model = _create_model(self._base(), _make_domain(), _make_analysis())
+        assert getattr(model.layers[0], "coef_reparam", None) is None
+
+    def test_forward_uses_softmax_mixture_not_raw_coef(self):
+        """The readout trace equals that of a convex (softmax) mixture, not the raw-coef sum.
+        A pure-vertex logit (theta large at m=0) emits ~W_0, whose trace over dA=pi ds is 1."""
+        import numpy as np
+        from kan_mlx_physics.pde.dsl import _create_model
+        M = 6
+        theta = np.full((1, 1, M), -6.0, dtype=np.float32)
+        theta[0, 0, 0] = 6.0                       # logits -> softmax ~ e_0 (pure W_0)
+        cfg = {**self._base(M=M), "init_edge_coef": theta, "coef_reparam": self._simplex(M=M)}
+        model = _create_model(cfg, _make_domain(), _make_analysis())
+        s = np.linspace(0, 22, 4000).astype(np.float32)
+        W = np.array(model(mx.array(s.reshape(-1, 1)))).ravel()
+        ds = s[1] - s[0]
+        trace = np.sum(W) * ds * np.pi
+        assert trace == pytest.approx(1.0, abs=2e-2)     # convex mixture -> trace 1
+        # and it matches W_0 (the vertex), not the raw-logit sum
+        from scipy.special import eval_laguerre
+        W0 = (-1) ** 0 / np.pi * eval_laguerre(0, 2 * s) * np.exp(-s)
+        assert np.max(np.abs(W - W0)) < 5e-3
+
+    def test_dict_spec_targets_named_layer(self):
+        from kan_mlx_physics.pde.dsl import _create_model
+        cfg = {**self._base(), "coef_reparam": {0: self._simplex()}}
+        model = _create_model(cfg, _make_domain(), _make_analysis())
+        assert model.layers[0].coef_reparam is not None

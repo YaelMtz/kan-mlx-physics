@@ -18,6 +18,22 @@ All notable changes to KAN-MLX-Physics are documented here. This project follows
   at index `n` makes the edge emit the exact `n`-th Wigner ★-genfunction, so `n` becomes a
   *structural* index the optimizer never has to discover among a coefficient continuum —
   recovering the high-`n` FLRW states that free-coefficient optimization could not reach.
+  `init_edge_affine="identity"` pins the per-edge basis affine to `shift=0, scale=1` (needed so
+  a weighted-Laguerre edge emits `L_m(2s)e^{-s}` exactly, instead of its self-initialized
+  `softplus(scale_raw)=2`), and `freeze_edges` also accepts a key list (e.g.
+  `["coef","basis_scale_raw","basis_shift","scale_base"]`) to freeze the full edge shape while
+  leaving only the amplitude `scale_sp` trainable.
+- **`model(coef_reparam=…)` — constrained edge coefficients by construction.** The forward
+  contraction uses `coef_reparam(layer.coef)` in place of `layer.coef` while the coef leaf stays
+  trainable, so a solve can search an unconstrained parameter `theta` whose image under the map is
+  constrained — a probability simplex via `softmax` (nonnegative, sums to one), a normalization, or
+  nonnegativity — without any penalty terms or the ill-conditioning they bring. Accepts a single
+  callable (applied to layer 0) or a `{layer: callable}` dict; applies on the single-basis
+  contraction path and defaults to `None` (standard contraction unchanged). The driving use is the
+  **direct phase-space variational Wigner recovery**: `coef_reparam: theta -> softmax(theta)·(-1)^m/π`
+  makes the readout a convex mixture `Σ_m c_m W_m` of valid-Wigner ladder states (a density-matrix
+  mixture), on which minimizing `⟨H⟩ = ∫H·W/∫W` is well-posed and its minimum is the ground-state
+  vertex — recovering the FLRW tower variationally, with no ★-genvalue equation.
 - **`PDEBuilder.param_bounds(**bounds)` — allow non-positive trainable eigenvalues.** The
   trainer clamped every trainable parameter to `≥ 0.01` after each step (a positivity
   projection), which is right for an energy above a well bottom but WRONG for problems

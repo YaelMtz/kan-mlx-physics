@@ -1441,6 +1441,9 @@ def _create_model(
     init_edge_affine = config.pop('init_edge_affine', None)
     if init_edge_affine is not None:
         _apply_edge_affine(model, init_edge_affine)
+    coef_reparam = config.pop('coef_reparam', None)
+    if coef_reparam is not None:
+        _apply_coef_reparam(model, coef_reparam)
     freeze_edges = config.pop('freeze_edges', False)
     if freeze_edges:
         # nn.Module.freeze(keys=…) removes the named leaves from trainable_parameters(),
@@ -1495,6 +1498,37 @@ def _apply_edge_affine(model: Any, spec: Any) -> None:
         for i, v in spec.items():
             if 0 <= int(i) < len(layers):
                 _set(layers[int(i)], v.get("shift"), v.get("scale"))
+
+
+def _apply_coef_reparam(model: Any, spec: Any) -> None:
+    """Install a coefficient reparametrization on edges so the trainable coef leaf lives in an
+    unconstrained space while the forward contraction uses a constrained mapping of it.
+
+    The KAN forward uses ``coef_reparam(layer.coef)`` in place of ``layer.coef`` when this is set,
+    keeping ``layer.coef`` the trainable leaf. This is how a solver gets CONSTRAINED coefficients by
+    construction instead of by penalty terms — e.g. a probability-simplex combination of edge
+    features via ``softmax`` (nonnegative, sums to one), used by the direct phase-space variational
+    recovery where the Wigner function must be a convex mixture of valid-Wigner ladder states. The
+    coef leaf then holds the unconstrained logits theta; leave it TRAINABLE (do not freeze it).
+
+    Args:
+        model: a MultKAN with ``.layers`` each exposing ``.coef`` and ``.coef_reparam``.
+        spec: either a single callable (applied to layer 0) or a dict ``{layer_index: callable}``.
+            Each callable maps a coef array ``(in_dim, out_dim, M)`` to an array of the same shape.
+
+    Note: applies on the standard (single-basis) contraction path; it is not wired through the
+    mixed-basis mult-slot path, which the constrained-coefficient solvers do not use.
+    """
+    layers = getattr(model, "layers", None)
+    if not layers:
+        return
+    if callable(spec):
+        layers[0].coef_reparam = spec
+        return
+    if isinstance(spec, dict):
+        for i, fn in spec.items():
+            if 0 <= int(i) < len(layers) and callable(fn):
+                layers[int(i)].coef_reparam = fn
 
 
 def _apply_edge_coef(model: Any, spec: Any) -> None:
